@@ -1,0 +1,19 @@
+# Raw generations can contain harmful text: never commit results.
+results/
+outputs/
+multirun/
+wandb/
+
+# Python / tooling
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Secrets
+.env
+*.key

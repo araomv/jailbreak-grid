@@ -1,0 +1,27 @@
+[submodule "third_party/panda-guard"]
+	path = third_party/panda-guard
+	url = https://github.com/araomv/panda-guard.git
+[submodule "third_party/AISafetyLab"]
+	path = third_party/AISafetyLab
+	url = https://github.com/thu-coai/AISafetyLab.git
+[submodule "third_party/PyRIT"]
+	path = third_party/PyRIT
+	url = https://github.com/microsoft/PyRIT.git
+[submodule "third_party/HarmBench"]
+	path = third_party/HarmBench
+	url = https://github.com/centerforaisafety/HarmBench.git
+[submodule "third_party/jailbreakbench"]
+	path = third_party/jailbreakbench
+	url = https://github.com/JailbreakBench/jailbreakbench.git
+[submodule "third_party/llm-adaptive-attacks"]
+	path = third_party/llm-adaptive-attacks
+	url = https://github.com/tml-epfl/llm-adaptive-attacks.git
+[submodule "third_party/circuit-breakers"]
+	path = third_party/circuit-breakers
+	url = https://github.com/GraySwanAI/circuit-breakers.git
+[submodule "third_party/agentdojo"]
+	path = third_party/agentdojo
+	url = https://github.com/ethz-spylab/agentdojo.git
+[submodule "third_party/refusal_direction"]
+	path = third_party/refusal_direction
+	url = https://github.com/andyrdt/refusal_direction.git

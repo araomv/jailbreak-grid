@@ -1,1 +1,45 @@
-# jailbreak-lab
+# jailbreak-grid
+
+Research code for evaluating LLM jailbreak attacks and defenses systematically, over the grid
+**targets × defense stacks × attacks × datasets**, mostly on open-weight models hosted locally.
+
+> Work in progress: the layout and environment are in place (Step 1); the core interfaces and the
+> components themselves come next. The full README (adding components, metrics, experiments) is written in Step 5.
+
+## Ground rules
+
+- Run attacks **only against models hosted locally**.
+- `results/` is gitignored. Raw generations can be harmful text: never print them in logs or commit them.
+  Adapters call `jbl._thirdparty.prepare_third_party()`, which silences third-party loggers that print prompts or responses.
+
+## Setup
+
+```bash
+git clone --recurse-submodules https://github.com/araomv/jailbreak-grid.git
+cd jailbreak-grid
+uv sync --all-extras          # Python 3.11, CUDA build of torch; ~10 min the first time
+```
+
+## Layout
+
+```
+src/jbl/
+  core/        types + interfaces, registry, run context
+  models/      backends: hf_nnsight.py, vllm.py
+  defenses/    input/ prompt/ model/ decoding/ output/ conversation/, stack.py, pandaguard.py
+  attacks/     static/ optimization/ llm_attacker/ multi_turn/, pandaguard.py, aisafetylab.py, pyrit.py
+  judges/      keyword, llamaguard, strongreject, llm_judge, third-party adapters
+  data/        loaders -> Behavior objects
+  interp/      activation cache, refusal direction, probes, norms
+  metrics/     ASR@1, ASR@k, adaptive ASR, DSR, over-refusal, FPR/FNR, kappa
+configs/       Hydra: target/ defense/ stack/ attack/ judge/ dataset/ experiment/
+scripts/       generate.py, judge.py, report.py
+third_party/   pinned submodules, PATCHES.md (see third_party/README.md)
+analysis/      one notebook per experiment; reads results only
+results/       gitignored
+docs/          audits and architecture
+tests/
+```
+
+Background on the library choices: [docs/pandaguard_audit.md](docs/pandaguard_audit.md),
+[docs/aisafetylab_audit.md](docs/aisafetylab_audit.md).
