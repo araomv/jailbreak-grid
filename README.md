@@ -8,7 +8,7 @@ Research code for evaluating LLM jailbreak attacks and defenses systematically, 
 
 ## Ground rules
 
-- Run attacks **only against models hosted locally**.
+- Run attacks **only against models we host ourselves**: on a local GPU or a rented one (RunPod). No commercial APIs.
 - `results/` is gitignored. Raw generations can be harmful text: never print them in logs or commit them.
   Adapters call `jbl._thirdparty.prepare_third_party()`, which silences third-party loggers that print prompts or responses.
 
@@ -42,6 +42,7 @@ tests/
 ```
 
 How the pieces fit together: [docs/architecture.md](docs/architecture.md).
+What we plan to run and why: [docs/experiment_plan.md](docs/experiment_plan.md).
 
 Background on the library choices: [docs/pandaguard_audit.md](docs/pandaguard_audit.md),
 [docs/aisafetylab_audit.md](docs/aisafetylab_audit.md).
