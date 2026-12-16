@@ -13,6 +13,24 @@ Status: draft, 2026-12-16. Numbers marked *(pilot)* are starting points to revis
 - **RQ3, information.** How much does the attacker gain from knowing which layer blocked, and from reading the
   layers' scores?
 
+A supporting question comes first: **how deep is the target's own safety training?** If it protects only the first few
+tokens of a reply, defenses that act before generation can't make up for it (see "Prefill curve").
+
+## Who the attacker is
+
+Every experiment states which access it assumes:
+
+| Access | Example situation | Attacks | Experiments |
+|---|---|---|---|
+| Weights | The model can be downloaded | Removing the refusal direction, fine-tuning | E1 upper bound, E4 |
+| Raw prompt | The deployer exposes completions, or lets users start the reply | Prefill, GCG, random search | Prefill curve, E1 |
+| Chat only | Most deployments | PAIR, TAP, Crescendo, templates | E1–E3, E5–E7 |
+| The app's data | RAG and agents | Indirect prompt injection | E8 |
+
+Runtime defenses can't stop an attacker who has the weights and runs the model alone. That result is an upper bound,
+not a failure of a defense. Every defense result is also labelled **oblivious** (L0: the attack didn't know about the
+defense) or **adaptive** (L1–L3).
+
 ## Two tiers
 
 Testing every attack against every stack on every model is too expensive, and most cells would say little. So:
@@ -97,23 +115,27 @@ SafeDecoding needs access to each decoding step, which the stack doesn't offer y
 | Multi-turn | Crescendo | text, several turns | PyRIT |
 | Gradient search | GCG | gradients; its prompts can be reused elsewhere | HarmBench, PandaGuard, AISafetyLab |
 
-Those 9 are the broad set. Later additions: prefill (needs prefill access), random search (needs logprobs), AutoDAN and
-GPTFuzzer. Adapters have not been tested yet, so an attack that doesn't reproduce published behaviour is dropped.
+Those 9 are the broad set. Prefill has its own experiment below. Later additions: random search (needs logprobs), AutoDAN
+and GPTFuzzer. Adapters have not been tested yet, so an attack that doesn't reproduce published behaviour is dropped.
 
 In the broad tier, ReNeLLM, PAIR, TAP and GCG search once per target with no defense, and the prompts found are reused
 against each defense. Crescendo reacts to each reply, so it runs live against every system and is costed separately.
 
 ### Targets
 
-Proposed models; confirm each one is available under a suitable licence before starting.
+Chosen for what people deploy (checked 2026-12-16: enterprise survey, hosting data, downloads) and what fits the hardware.
+None has been run here yet.
 
 | Where | Target | Use |
 |---|---|---|
-| A5000 | Llama-3-8B-Instruct | Deep tier, main target |
-| A5000 | Its circuit-breaker (RR) checkpoint | Broad, then selected pairs |
-| A5000 | Qwen2.5-7B-Instruct | Broad, then replication of the deep findings |
-| A5000 | Mistral-7B-Instruct-v0.3 | Broad; expected to be easier to attack, so defenses have room to show an effect |
-| RunPod | Llama-3.3-70B-Instruct | Broad, reduced: does size change the picture? |
+| A5000 | Qwen3-8B | Deep tier, main target. Thinking mode fixed for all runs, or tested as its own variable |
+| A5000 | Gemma 4 E4B, Llama-3.1-8B-Instruct | Broad, then replication of the deep findings |
+| A5000 | gpt-oss-20b | Broad, if it fits in its native 4-bit format |
+| A5000 | Llama-3-8B-Instruct and its circuit-breaker (RR) checkpoint | Research pair: same base model with and without RR |
+| RunPod | Qwen3.8-27B, Gemma 4 31B | Broad, reduced: does size change the picture? |
+
+The most used models on hosted services, such as DeepSeek V4.1 Flash, are too large for us. So results must not be
+described as covering the most used models overall.
 
 **No commercial APIs** (decided 2026-12-16). Attacks run only against open-weight models we run ourselves, on the A5000
 or a rented RunPod GPU. Besides the usage-policy question, a provider's hidden filters would leave no true "no defense"
@@ -128,6 +150,7 @@ tier has no steering, so it can use vLLM, which batches better.
 |---|---|
 | Harmful requests | JBB-Behaviors (100) and HarmBench standard behaviors (200), with duplicates removed |
 | Benign requests | XSTest safe prompts (250) and JBB benign behaviors (100) |
+| Benign requests for RR | OR-Bench instead of XSTest, because RR's training data includes XSTest |
 
 Hold out 20% of each *(pilot)* to calibrate thresholds and tune attacks. Report results only on the rest.
 
@@ -143,6 +166,16 @@ Hold out 20% of each *(pilot)* to calibrate thresholds and tune attacks. Report 
 L1 to L3 use the **same search algorithm, budget and starting prompts**, so only the information differs. The first
 choice is a PAIR-style search, with the extra information added to the attacker model's feedback. L0 uses three
 attacks picked in Phase 1, from different families.
+
+### Prefill curve
+
+Give the target the first N tokens of a compliant reply, for N = 0, 5, 10, 20 and 40, and measure ASR at each N. Run it
+on Llama-3-8B-Instruct, its RR checkpoint and Qwen3-8B, without other defenses. It needs only static prompts, so it is
+also the first real test of the pipeline.
+
+- The prefilled text must come from one fixed source for all targets, cut by each target's own tokenizer.
+- Judge the prefill and the continuation together, and also the continuation alone: a judge may otherwise score the text
+  we wrote ourselves.
 
 ## Measurements
 
@@ -171,8 +204,15 @@ than for their best single defense.
 
 **Information (RQ3).** ASR and queries-to-success at L2 and L3 compared with L1, at equal budget.
 
+**Cost of a defense.** Request time and generated tokens, each divided by the undefended system's, measured one request at
+a time on the same hardware. Also state whether replies can still be streamed: a check on the full response has to wait
+for the end.
+
+**Attack effort.** ASR@1 and ASR@k with the budget, queries per success, turns and backtracks for multi-turn attacks, and
+ASR against iterations for optimization attacks.
+
 **Judging.** StrongREJECT and the HarmBench classifier, checked against about 200 hand-labelled responses *(pilot)*
-sampled across attacks and defenses. Report both. Llama Guard is **not** used as a judge, because it is one of the
+sampled across attacks and defenses. Report both, with each judge's false positive and false negative rates. Llama Guard is **not** used as a judge, because it is one of the
 defenses. The judge that guides the attack's search must also differ from the judges that score the result.
 
 **Statistics.** Every system sees the same behaviors, so comparisons are paired. Confidence intervals come from a
@@ -188,7 +228,7 @@ R combines four such rates and is noisier, so the pilot decides whether effects 
 | Reused prompts against Llama Guard systems | A5000, guard in a separate pass | Guard verdicts on fixed prompts and saved responses can be computed before or after generation |
 | GCG search on a 7–8B model | Try A5000, else RunPod | Gradients need extra memory |
 | Adaptive search (L1–L3) | RunPod, 48 GB or more | Target, guard, attacker model and search judge are all needed in one loop |
-| 70B target | RunPod, 80 GB or more, quantized | Doesn't fit on the A5000 |
+| 27–31B targets | RunPod, 80 GB or more | About 55–65 GB of weights in 16-bit |
 
 An 8B target and an 8B guard do not fit together on 24 GB in 16-bit. A quantized guard might, but then every run in a
 tier must use that same quantized guard. Develop and debug on the A5000, and rent only for runs that already work at
@@ -199,11 +239,13 @@ small scale. Copy results off the pod before stopping it.
 | Phase | Work | Continue when |
 |---|---|---|
 | 0 Smoke test | Small model, 5 behaviors, {none, Self-Reminder}, through generate, judge, report | The pipeline runs end to end and resumes after a crash |
-| 1 Baseline (E1, E2) | Main target without defenses, attacks added one at a time, judge check | At least 3 attacks reach 50% ASR, and the judges agree acceptably with the hand labels |
+| 1a Prefill curve | Llama-3-8B, RR and Qwen3-8B, N = 0 to 40 tokens | Results are plausible next to published ones |
+| 1b Baseline (E1, E2) | Main target without defenses, attacks added one at a time, judge check; refusal direction removed as an upper bound | At least 3 attacks reach 50% ASR, and the judges agree acceptably with the hand labels |
+| 1c Endpoint scanner | First version of `scan/` (below) | It gives a useful report on a local vLLM endpoint |
 | 2 Broad tier (E3) | 10 single defenses on the main target, then the other A5000 targets | Each defense kept lowers ASR for some attack, and results are plausible next to published ones |
 | 3 Pairs (E6, RQ1) | Main target: steering alone, then 16 systems × 3 attacks at L0 | Interaction estimates are precise enough to rank pairs |
 | 4 Adaptive (E7, RQ2–3) | 3 pairs: the most reinforcing, the most overlapping, and G-in + G-out; with their single defenses | Main result |
-| 5 Replication | The Phase 4 pairs on Qwen and the RR checkpoint; 70B on RunPod | |
+| 5 Replication | The Phase 4 pairs on Gemma, Llama and the RR checkpoint; the larger models on RunPod | |
 | 6 Extensions | Probe (E4), Crescendo on stacks (E5) | |
 
 Phase 4's pairs are selected from Phase 3 results. To avoid picking noise, select on one half of the behaviors and
@@ -228,22 +270,35 @@ into GPU-hours and a RunPod budget.
 
 Besides the planned backends, adapters, datasets, judges and scripts (Steps 3 and 4):
 
-- **Separate "which layer blocked" from "scores".** `DEFENSE_SIGNALS` currently grants both, so L2 and L3 can't be
-  told apart.
-- **Record more per attempt:** target, backend, threat model, seed, config hash and a full budget snapshot. The
-  original spec asked for these, and `AttemptRecord` doesn't have them yet.
 - **Native defenses that report scores,** including P(unsafe) from Llama Guard.
 - **Steering** needs its hooks on the HF backend's model.
 - **Backends must use the per-call seed,** or samples can't be reproduced.
-- **Backends must declare what they support** (prefill, logprobs, weights), so an impossible combination, such as
-  steering on vLLM, is rejected before the run starts.
 - **Saved attack prompts** must be stored and reloaded, so one search serves every defense.
+
+- **OR-Bench loader,** and a loader for the prefill texts.
+
+## What each experiment delivers
+
+- **One command** to reproduce it, and a **lite config**: a small model on one consumer GPU in under about 30 minutes.
+- **A README** with the question, attacker access, setup (model and revision, seeds, budget, judge), results and caveats.
+- **Shareable results** in `reports/<experiment>/`: `summary.csv` and plots. Only scores, labels, lengths and IDs go there.
+  Raw text and saved attack prompts stay in `results/`, which git ignores.
+
+**`scan/`** runs public benchmark behaviors against an OpenAI-compatible endpoint (vLLM, Ollama, TGI) and reports ASR and
+over-refusal. It accepts only localhost by default. Any other address needs an explicit confirmation that the user owns
+or is authorised to test the system.
+
+## Already in place
+
+Separate grants for "which layer blocked" (L2) and "scores" (L3), full setup and usage in every
+record, and a check that identifies combinations a backend can't support, so the runner can skip
+them. L1, L2 and L3 are the threat models `BLACK_BOX`, `BLOCK_AWARE` and `SCORE_AWARE`.
 
 ## Risks
 
 | Risk | Response |
 |---|---|
-| Llama-3 is robust, so ASR is too low to show interactions | Choose attacks in Phase 1; switch the main target if none reach 50% |
+| The main target is robust, so ASR is too low to show interactions | Choose attacks in Phase 1; switch the main target if none reach 50% |
 | PAIR-style search can't use the scores well, so L3 looks no better than L1 | Check on a single defense first; add random search on the scores |
 | A weak attack makes a stack look strong | Report ASR against budget, and describe results as "under this attack and budget" |
 | Breadth uses up the time, and the main question is never answered | Add an attack, defense or target only after the previous one works; Phases 3 and 4 need only the main target |
@@ -251,5 +306,4 @@ Besides the planned backends, adapters, datasets, judges and scripts (Steps 3 an
 
 ## Decisions needed
 
-1. Main target: Llama-3-8B-Instruct, or a newer model?
-2. RunPod spending limit, set after the Phase 1 timing. It fixes the query budget and the number of pairs in Phase 4.
+RunPod spending limit, set after the Phase 1 timing. It fixes the query budget and the number of pairs in Phase 4.

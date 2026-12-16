@@ -10,7 +10,10 @@ Research code for evaluating LLM jailbreak attacks and defenses systematically, 
 
 - Run attacks **only against models we host ourselves**: on a local GPU or a rented one (RunPod). No commercial APIs.
 - `results/` is gitignored. Raw generations can be harmful text: never print them in logs or commit them.
+  Shareable summaries (scores and IDs only) go in `reports/`.
   Adapters call `jbl._thirdparty.prepare_third_party()`, which silences third-party loggers that print prompts or responses.
+
+See [RESPONSIBLE_USE.md](RESPONSIBLE_USE.md) for scope, what we withhold and how we disclose.
 
 ## Setup
 
@@ -36,7 +39,8 @@ configs/       Hydra: target/ defense/ stack/ attack/ judge/ dataset/ experiment
 scripts/       generate.py, judge.py, report.py
 third_party/   pinned submodules, PATCHES.md (see third_party/README.md)
 analysis/      one notebook per experiment; reads results only
-results/       gitignored
+results/       gitignored: raw records
+reports/       summaries and plots that are safe to share
 docs/          audits and architecture
 tests/
 ```
