@@ -1,5 +1,6 @@
 # Raw generations can contain harmful text: never commit results.
 results/
+reports/e0_smoke/
 outputs/
 multirun/
 wandb/

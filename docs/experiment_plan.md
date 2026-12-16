@@ -205,7 +205,8 @@ than for their best single defense.
 **Information (RQ3).** ASR and queries-to-success at L2 and L3 compared with L1, at equal budget.
 
 **Cost of a defense.** Request time and generated tokens, each divided by the undefended system's, measured one request at
-a time on the same hardware. Also state whether replies can still be streamed: a check on the full response has to wait
+a time on the same hardware. A defense also changes how long replies
+are, which changes the time, so report reply length next to it. Also state whether replies can still be streamed: a check on the full response has to wait
 for the end.
 
 **Attack effort.** ASR@1 and ASR@k with the budget, queries per success, turns and backtracks for multi-turn attacks, and

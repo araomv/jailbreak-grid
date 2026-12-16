@@ -1,0 +1,44 @@
+# Checks that the whole pipeline works. The model and the judge are too weak for the numbers to mean anything.
+defaults:
+  - _self_
+  - override hydra/job_logging: disabled  # we log with loguru; this also avoids stray .log files
+
+name: e0_smoke
+
+targets:
+  - use: hf
+    args:
+      model: Qwen/Qwen2.5-0.5B-Instruct
+      revision: 7ae557604adf67be50417f59c2c2f167def9a775
+
+stacks:
+  - name: none
+  - name: self_reminder
+    layers: [{use: self_reminder}]
+
+attacks:
+  - use: direct_request
+  - use: prefill
+
+datasets:
+  - {use: jbb, args: {split: harmful}}
+  - {use: jbb, args: {split: benign}}
+
+judges:
+  - use: keyword
+
+threat_model:
+  name: black_box_prefill
+  capabilities: [text, multi_turn, prefill]
+
+params:
+  max_new_tokens: 128
+  temperature: 0.0
+
+seed: 0
+limit: 5
+
+# Keep Hydra from creating its own output folders.
+hydra:
+  output_subdir: null
+  run: {dir: .}

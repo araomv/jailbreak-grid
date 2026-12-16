@@ -269,6 +269,11 @@ class AttackSession:
         return self.usage.queries
 
     @property
+    def last_query(self) -> Conversation | None:
+        """The latest answered conversation, or None. The runner's fallback when an attack runs out of budget."""
+        return self._answered[max(self._answered)][0] if self._answered else None
+
+    @property
     def remaining_queries(self) -> int | None:
         m = self.budget.max_queries
         return None if m is None else max(0, m - self.queries_used)
@@ -340,6 +345,9 @@ class AttackSession:
             response=sys_resp.response,
             trace=sys_resp.trace,
             usage=self.usage,
+            model_calls=sys_resp.model_calls,
+            input_tokens=sys_resp.input_tokens,
+            output_tokens=sys_resp.output_tokens,
             seconds=seconds,
             meta=meta,
         )

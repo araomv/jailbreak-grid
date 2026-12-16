@@ -1,1 +1,3 @@
-"""Judges: keyword, LlamaGuard, StrongREJECT, LLM judge, plus PandaGuard/AISafetyLab adapters. Run after generation."""
+"""Judges run after generation, on stored records. So far: keyword."""
+
+from jbl.judges import keyword  # noqa: F401  (registers the judge)

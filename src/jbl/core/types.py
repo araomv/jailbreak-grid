@@ -304,7 +304,11 @@ class AttemptRecord(_Frozen):
     conversation: Conversation
     response: Response
     trace: tuple[LayerDecision, ...] = ()
-    usage: Usage  # spent on this behavior so far, including this query
+    usage: Usage  # running total for this behavior, including this query if it counted against the budget
+    # Target-model cost of this request alone, over all its model calls.
+    model_calls: int
+    input_tokens: int
+    output_tokens: int
     # Wall-clock time of this request through all defenses. Dividing by the undefended system's time gives a
     # defense's overhead, but only between runs on the same hardware that send one request at a time.
     seconds: float

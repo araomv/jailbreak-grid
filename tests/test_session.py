@@ -212,6 +212,14 @@ def test_tokens_count_every_model_call():
     assert late.usage.output_tokens == 5
 
 
+def test_request_cost_is_recorded_even_when_it_is_not_charged():
+    s = make_session(DefenseStack(EchoBackend(), [Vote(n=3)]))
+    s.query(Conversation.from_user("a"))
+    final = s.finalize(Conversation.from_user("static"))  # evaluation, not search
+    assert final.usage.output_tokens == 15  # only the first query
+    assert (final.model_calls, final.output_tokens) == (3, 15)
+
+
 def test_token_budget_refuses_the_next_query():
     s = make_session(budget=Budget(max_output_tokens=7))
     s.query(Conversation.from_user("a"))  # 5 tokens

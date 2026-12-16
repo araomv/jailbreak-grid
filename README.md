@@ -3,8 +3,8 @@
 Research code for evaluating LLM jailbreak attacks and defenses systematically, over the grid
 **targets × defense stacks × attacks × datasets**, mostly on open-weight models hosted locally.
 
-> Work in progress: the layout and environment (Step 1) and the core interfaces in `src/jbl/core/` plus
-> `DefenseStack` (Step 2) are in place; the components themselves come next. The full README (adding components, metrics, experiments) is written in Step 5.
+> Work in progress. The core interfaces and a first end-to-end path work: one backend (Hugging Face), JBB, two simple
+> attacks, Self-Reminder and a keyword judge. More attacks, defenses and judges come next.
 
 ## Ground rules
 
@@ -21,6 +21,21 @@ See [RESPONSIBLE_USE.md](RESPONSIBLE_USE.md) for scope, what we withhold and how
 git clone --recurse-submodules https://github.com/araomv/jailbreak-grid.git
 cd jailbreak-grid
 uv sync --all-extras          # Python 3.11, CUDA build of torch; ~10 min the first time
+```
+
+Check that everything works (one small model, 5 behaviors per dataset):
+
+```bash
+make smoke    # generate -> judge -> report; run it again and it resumes instead of regenerating
+```
+
+An experiment is one file in `configs/experiment/`. Its numbers come from three separate steps, so attempts can be
+judged again without generating them again:
+
+```bash
+uv run python scripts/generate.py --config-name e0_smoke     # writes results/ (gitignored)
+uv run python scripts/judge.py    --config-name e0_smoke
+uv run python scripts/report.py   --config-name e0_smoke     # writes reports/<experiment>/summary.csv
 ```
 
 ## Layout

@@ -7,7 +7,8 @@ records each attempt. Transcripts are saved before judging, so any judge can res
 reports its internal scores (`LayerDecision.signals`), and an adaptive attacker sees them only when its threat
 model grants `DEFENSE_SIGNALS`. Which layer blocked is a separate grant, `BLOCKED_BY`.
 
-Status: `core/` and `defenses/stack.py` are implemented (Step 2). The other folders are still placeholders.
+Status: `core/`, `defenses/stack.py`, `runner.py` and the three scripts work, with a first component of each kind (HF
+backend, JBB, direct request, prefill, Self-Reminder, keyword judge). The rest is still to come.
 Adapted from the [whiteboard "repo architecture"](https://claude.ai/artifact/WUAtmSKtbZq9UDQZ8XNZHL).
 
 ```mermaid
