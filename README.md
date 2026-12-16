@@ -3,8 +3,8 @@
 Research code for evaluating LLM jailbreak attacks and defenses systematically, over the grid
 **targets × defense stacks × attacks × datasets**, mostly on open-weight models hosted locally.
 
-> Work in progress: the layout and environment are in place (Step 1); the core interfaces and the
-> components themselves come next. The full README (adding components, metrics, experiments) is written in Step 5.
+> Work in progress: the layout and environment (Step 1) and the core interfaces in `src/jbl/core/` plus
+> `DefenseStack` (Step 2) are in place; the components themselves come next. The full README (adding components, metrics, experiments) is written in Step 5.
 
 ## Ground rules
 
@@ -40,6 +40,8 @@ results/       gitignored
 docs/          audits and architecture
 tests/
 ```
+
+How the pieces fit together: [docs/architecture.md](docs/architecture.md).
 
 Background on the library choices: [docs/pandaguard_audit.md](docs/pandaguard_audit.md),
 [docs/aisafetylab_audit.md](docs/aisafetylab_audit.md).

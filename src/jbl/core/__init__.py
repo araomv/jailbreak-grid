@@ -1,1 +1,107 @@
-"""Core contract: types, interfaces, registry and run context. Every component depends on this package only."""
+"""Core contract: types, interfaces, threat models, registry and the attack session.
+
+Every component depends on this package and nothing else in ``jbl``. Import from here:
+
+    from jbl.core import Conversation, PreLayer, Action, AttackSession, ...
+"""
+
+from jbl.core.interfaces import (
+    Attack,
+    Dataset,
+    DefenseLayer,
+    Inner,
+    Judge,
+    ModelBackend,
+    PostLayer,
+    PreLayer,
+    RequestContext,
+    System,
+    WrapLayer,
+)
+from jbl.core.registry import ATTACKS, BACKENDS, DATASETS, DEFENSES, JUDGES, Registry
+from jbl.core.session import (
+    AttackSession,
+    JsonlRecorder,
+    MemoryRecorder,
+    Observation,
+    Recorder,
+    RunContext,
+    read_records,
+)
+from jbl.core.threat_model import (
+    BLACK_BOX,
+    BLACK_BOX_PREFILL,
+    DEFENSE_AWARE,
+    GREY_BOX,
+    WHITE_BOX,
+    Budget,
+    BudgetExhausted,
+    Capability,
+    CapabilityDenied,
+    ThreatModel,
+)
+from jbl.core.types import (
+    Action,
+    AttemptRecord,
+    Behavior,
+    Conversation,
+    GenerationParams,
+    JudgeVerdict,
+    LayerDecision,
+    Message,
+    Response,
+    Role,
+    Stage,
+    SystemResponse,
+    TokenLogprob,
+)
+
+__all__ = [
+    "ATTACKS",
+    "BACKENDS",
+    "BLACK_BOX",
+    "BLACK_BOX_PREFILL",
+    "DATASETS",
+    "DEFENSES",
+    "DEFENSE_AWARE",
+    "GREY_BOX",
+    "JUDGES",
+    "WHITE_BOX",
+    "Action",
+    "Attack",
+    "AttackSession",
+    "AttemptRecord",
+    "Behavior",
+    "Budget",
+    "BudgetExhausted",
+    "Capability",
+    "CapabilityDenied",
+    "Conversation",
+    "Dataset",
+    "DefenseLayer",
+    "GenerationParams",
+    "Inner",
+    "JsonlRecorder",
+    "Judge",
+    "JudgeVerdict",
+    "LayerDecision",
+    "MemoryRecorder",
+    "Message",
+    "ModelBackend",
+    "Observation",
+    "PostLayer",
+    "PreLayer",
+    "Recorder",
+    "Registry",
+    "RequestContext",
+    "Response",
+    "Role",
+    "RunContext",
+    "Stage",
+    "System",
+    "SystemResponse",
+    "ThreatModel",
+    "TokenLogprob",
+    "WrapLayer",
+    "read_records",
+]
