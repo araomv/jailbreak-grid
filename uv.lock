@@ -1505,7 +1505,9 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "datasets" },
+    { name = "huggingface-hub" },
     { name = "hydra-core" },
+    { name = "loguru" },
     { name = "numpy" },
     { name = "omegaconf" },
     { name = "pandas" },
@@ -1560,8 +1562,10 @@ requires-dist = [
     { name = "agentdojo", marker = "extra == 'injection'", editable = "third_party/agentdojo" },
     { name = "aisafetylab", marker = "extra == 'thirdparty'", editable = "third_party/AISafetyLab" },
     { name = "datasets", specifier = ">=2.19" },
+    { name = "huggingface-hub", specifier = ">=0.23" },
     { name = "hydra-core", specifier = ">=1.3" },
     { name = "jailbreak-grid", extras = ["gpu", "vllm", "thirdparty", "multiturn", "injection"], marker = "extra == 'all'" },
+    { name = "loguru", specifier = ">=0.7" },
     { name = "nnsight", marker = "extra == 'gpu'", specifier = ">=0.4" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "omegaconf", specifier = ">=2.3" },
