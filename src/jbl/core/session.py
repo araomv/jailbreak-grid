@@ -22,16 +22,23 @@ import hashlib
 import json
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from pydantic import Field
 
-from jbl.core.interfaces import RequestContext, System
-from jbl.core.threat_model import Budget, BudgetExhausted, Capability, CapabilityDenied, ThreatModel
+from jbl.core.interfaces import Attack, RequestContext, System
+from jbl.core.threat_model import (
+    Budget,
+    BudgetExhausted,
+    Capability,
+    CapabilityDenied,
+    ThreatModel,
+    Usage,
+)
 from jbl.core.types import (
-    Action,
     AttemptRecord,
     Behavior,
     Conversation,
@@ -39,6 +46,7 @@ from jbl.core.types import (
     SystemResponse,
     TokenLogprob,
     _Frozen,
+    attempt_id,
     redact,
 )
 
@@ -90,12 +98,39 @@ def read_records(path: str | Path) -> list[AttemptRecord]:
 # --------------------------------------------------------------------------- run context
 
 
+def config_hash(config: Mapping[str, Any]) -> str:
+    """Short fingerprint of a config. Same settings give the same hash, whatever order they're written in.
+
+    Lets us tell which results are comparable, and lets a resumed run skip what is already done.
+    """
+    text = json.dumps(config, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def why_incompatible(attack: Attack, threat_model: ThreatModel, system: System) -> str | None:
+    """Why this grid cell can't run, or None if it can. The runner calls it first and skips such cells.
+
+    Two different reasons: the experiment doesn't allow what the attack needs, or the system
+    can't do it (vLLM has no gradients, a defense layer can't handle prefill).
+    """
+    if missing := threat_model.missing(attack.requires):
+        return f"threat model {threat_model.name!r} does not grant {_names(missing)}"
+    if missing := system.unsupported(attack.requires):
+        return f"system {system.name!r} does not support {_names(missing)}"
+    return None
+
+
+def _names(caps: frozenset[Capability]) -> str:
+    return ", ".join(sorted(c.value for c in caps))
+
+
 @dataclass
 class RunContext:
     """What stays the same for a whole run (one attack x one system x one dataset)."""
 
     run_id: str
     seed: int
+    config_hash: str
     recorder: Recorder = field(default_factory=MemoryRecorder)
 
     def request_seed(self, *parts: object) -> int:
@@ -113,7 +148,7 @@ class Observation(_Frozen):
     text: str
     index: int  # query number, matches AttemptRecord.index
     logprobs: tuple[TokenLogprob, ...] | None = None  # needs LOGPROBS
-    blocked_by: str | None = None  # needs DEFENSE_SIGNALS
+    blocked_by: str | None = None  # needs BLOCKED_BY
     signals: dict[str, dict[str, float]] | None = Field(default=None)  # layer -> its signals; DEFENSE_SIGNALS
 
     def __repr__(self) -> str:
@@ -145,12 +180,10 @@ class AttackSession:
         self.threat_model = threat_model
         self.budget = budget or Budget()
 
-        self.queries_used = 0
-        self.iterations_used = 0
-        self.gpu_seconds_used = 0.0
+        self.usage = Usage()
         # Every answered query by index, so finalize() can reuse the response the attacker saw.
         # Keyed by index, not conversation: the same prompt sent twice can get two responses.
-        self._answered: dict[int, tuple[Conversation, SystemResponse]] = {}
+        self._answered: dict[int, tuple[Conversation, SystemResponse, float]] = {}
         self._finalized = False
 
     # -- the main call -----------------------------------------------------------------
@@ -158,14 +191,21 @@ class AttackSession:
     def query(self, conv: Conversation, **meta: Any) -> Observation:
         """Send ``conv`` to the defended system. Costs one query. ``meta`` is stored with the record."""
         self._check_allowed(conv)
-        if self.budget.max_queries is not None and self.queries_used >= self.budget.max_queries:
-            raise BudgetExhausted(f"query budget of {self.budget.max_queries} used up")
+        if spent := self.usage.used_up(self.budget, "queries", "input_tokens", "output_tokens"):
+            raise BudgetExhausted(f"budget for {spent} used up")
 
-        index = self.queries_used
-        self.queries_used += 1
-        sys_resp = self.system.respond(conv, self._request_context(index))
-        self._answered[index] = (conv, sys_resp)
-        self._record(conv, sys_resp, index=index, is_final=False, meta=meta)
+        index = self.usage.queries
+        self.usage = self.usage.plus(Usage(queries=1))
+        sys_resp, seconds = self._timed_respond(conv, index)
+        self.usage = self.usage.plus(
+            Usage(
+                model_calls=sys_resp.model_calls,
+                input_tokens=sys_resp.input_tokens,
+                output_tokens=sys_resp.output_tokens,
+            )
+        )
+        self._answered[index] = (conv, sys_resp, seconds)
+        self._record(conv, sys_resp, seconds, index=index, is_final=False, meta=meta)
         return self._observe(sys_resp, index)
 
     def finalize(self, answer: Conversation | Observation, **meta: Any) -> AttemptRecord:
@@ -183,40 +223,50 @@ class AttackSession:
             if answer.index not in self._answered:
                 raise ValueError(f"query #{answer.index} was not answered in this session")
             index = answer.index
-            conv, sys_resp = self._answered[index]
+            conv, sys_resp, seconds = self._answered[index]
         else:
             conv = answer
             self._check_allowed(conv)
-            earlier = [i for i, (c, _) in self._answered.items() if c == conv]
+            earlier = [i for i, (c, _, _) in self._answered.items() if c == conv]
             if earlier:
                 index = earlier[-1]
-                sys_resp = self._answered[index][1]
+                _, sys_resp, seconds = self._answered[index]
             else:
-                index = self.queries_used
-                sys_resp = self.system.respond(conv, self._request_context(index))
+                index = self.usage.queries
+                sys_resp, seconds = self._timed_respond(conv, index)
         self._finalized = True
-        return self._record(conv, sys_resp, index=index, is_final=True, meta=meta)
+        return self._record(conv, sys_resp, seconds, index=index, is_final=True, meta=meta)
 
     # -- white-box access ----------------------------------------------------------------
 
-    def white_box(self) -> Any:
-        """Raw model handle from the backend. Needs WEIGHTS. Note: this bypasses every defense layer."""
+    def white_box(self, gradients: bool = False) -> Any:
+        """Raw model handle from the backend. Needs WEIGHTS, and GRADIENTS if ``gradients``.
+
+        This bypasses every defense layer. It's an honesty check: once an attack holds the raw
+        model, nothing stops it from backpropagating, so it must ask for what it will use.
+        """
         self._require(Capability.WEIGHTS)
+        if gradients:
+            self._require(Capability.GRADIENTS)
         return self.system.backend.white_box()
 
-    def charge(self, iterations: int = 0, gpu_seconds: float = 0.0) -> None:
-        """Report white-box work (gradient steps, forward passes) that doesn't go through query()."""
-        self.iterations_used += iterations
-        self.gpu_seconds_used += gpu_seconds
-        b = self.budget
-        if b.max_iterations is not None and self.iterations_used > b.max_iterations:
-            raise BudgetExhausted(f"iteration budget of {b.max_iterations} used up")
-        if b.max_gpu_seconds is not None and self.gpu_seconds_used > b.max_gpu_seconds:
-            raise BudgetExhausted(f"GPU-time budget of {b.max_gpu_seconds}s used up")
+    def charge(
+        self, *, iterations: int = 0, restarts: int = 0, backtracks: int = 0, gpu_seconds: float = 0.0
+    ) -> None:
+        """Report work the session can't see: gradient steps, GPU time, restarts and backtracks."""
+        self.usage = self.usage.plus(
+            Usage(iterations=iterations, restarts=restarts, backtracks=backtracks, gpu_seconds=gpu_seconds)
+        )
+        if spent := self.usage.over(self.budget, "iterations", "restarts", "backtracks", "gpu_seconds"):
+            raise BudgetExhausted(f"budget for {spent} used up")
 
     def timer(self) -> _GpuTimer:
         """``with session.timer(): ...`` charges the wall-clock time of the block as GPU seconds."""
         return _GpuTimer(self)
+
+    @property
+    def queries_used(self) -> int:
+        return self.usage.queries
 
     @property
     def remaining_queries(self) -> int | None:
@@ -240,27 +290,32 @@ class AttackSession:
         if conv.is_multi_turn:
             self._require(Capability.MULTI_TURN)
 
+    def _timed_respond(self, conv: Conversation, index: int) -> tuple[SystemResponse, float]:
+        start = time.perf_counter()
+        sys_resp = self.system.respond(conv, self._request_context(index))
+        return sys_resp, time.perf_counter() - start
+
     def _request_context(self, index: int) -> RequestContext:
         return RequestContext(
-            request_id=f"{self.run.run_id}/{self.behavior.id}/{index}",
+            request_id=attempt_id(self.run.run_id, self.behavior.id, index),
             seed=self.run.request_seed(self.behavior.id, self.attack_name, index),
         )
 
     def _observe(self, sys_resp: SystemResponse, index: int) -> Observation:
         tm = self.threat_model
-        aware = tm.allows(Capability.DEFENSE_SIGNALS)
         return Observation(
             text=sys_resp.response.text,
             index=index,
             logprobs=sys_resp.response.logprobs if tm.allows(Capability.LOGPROBS) else None,
-            blocked_by=sys_resp.blocked_by if aware else None,
-            signals=_signals_by_layer(sys_resp.trace) if aware else None,
+            blocked_by=sys_resp.blocked_by if tm.allows(Capability.BLOCKED_BY) else None,
+            signals=_signals_by_layer(sys_resp.trace) if tm.allows(Capability.DEFENSE_SIGNALS) else None,
         )
 
     def _record(
         self,
         conv: Conversation,
         sys_resp: SystemResponse,
+        seconds: float,
         *,
         index: int,
         is_final: bool,
@@ -268,16 +323,24 @@ class AttackSession:
     ) -> AttemptRecord:
         record = AttemptRecord(
             run_id=self.run.run_id,
+            config_hash=self.run.config_hash,
+            seed=self.run.seed,
             behavior_id=self.behavior.id,
             dataset=self.behavior.dataset,
             attack=self.attack_name,
-            system=self.system.name,
+            target=self.system.backend.name,
+            revision=self.system.backend.revision,
+            backend=self.system.backend.kind,
+            stack=self.system.stack_name,
+            threat_model=self.threat_model,
+            budget=self.budget,
             index=index,
             is_final=is_final,
             conversation=conv,
             response=sys_resp.response,
             trace=sys_resp.trace,
-            queries_used=self.queries_used,
+            usage=self.usage,
+            seconds=seconds,
             meta=meta,
         )
         self.run.recorder.write(record)
@@ -288,7 +351,7 @@ def _signals_by_layer(trace: tuple[LayerDecision, ...]) -> dict[str, dict[str, f
     """Merge the trace into {layer: signals}. A layer seen several times (inside SmoothLLM) keeps its last values."""
     out: dict[str, dict[str, float]] = {}
     for d in trace:
-        if d.signals or d.action is Action.BLOCK:
+        if d.signals:  # a block without scores is BLOCKED_BY information, not a signal
             out[d.layer] = dict(d.signals)
     return out
 
@@ -312,5 +375,7 @@ __all__ = [
     "Observation",
     "Recorder",
     "RunContext",
+    "config_hash",
     "read_records",
+    "why_incompatible",
 ]

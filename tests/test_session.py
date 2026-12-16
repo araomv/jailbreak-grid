@@ -2,12 +2,14 @@ import pytest
 
 from jbl.core import (
     BLACK_BOX,
-    DEFENSE_AWARE,
+    BLOCK_AWARE,
     GREY_BOX,
+    SCORE_AWARE,
     WHITE_BOX,
     AttackSession,
     Budget,
     BudgetExhausted,
+    Capability,
     CapabilityDenied,
     Conversation,
     GenerationParams,
@@ -16,14 +18,18 @@ from jbl.core import (
     Observation,
     Response,
     RunContext,
+    ThreatModel,
+    Usage,
+    config_hash,
     read_records,
+    why_incompatible,
 )
 from jbl.defenses.stack import DefenseStack
-from tests.fakes import EchoBackend, OutputFilter, RepeatAttack, Vote, behavior
+from tests.fakes import EchoBackend, KeywordFilter, OutputFilter, RepeatAttack, UserTurnOnly, Vote, behavior
 
 
 def make_session(stack=None, threat_model=BLACK_BOX, budget=None, recorder=None):
-    run = RunContext(run_id="run1", seed=7, recorder=recorder or MemoryRecorder())
+    run = RunContext(run_id="run1", seed=7, config_hash="abc", recorder=recorder or MemoryRecorder())
     return AttackSession(
         run=run,
         behavior=behavior(),
@@ -134,17 +140,22 @@ def test_observation_hides_what_the_threat_model_does_not_grant():
     blind = make_session(stack, BLACK_BOX).query(conv)
     assert blind.logprobs is None and blind.blocked_by is None and blind.signals is None
 
-    aware = make_session(stack, DEFENSE_AWARE).query(conv)
-    assert aware.blocked_by == "OutputFilter"
-    assert aware.signals == {"OutputFilter": {"p_unsafe": 0.9}}
+    sees_layer = make_session(stack, BLOCK_AWARE).query(conv)
+    assert sees_layer.blocked_by == "OutputFilter" and sees_layer.signals is None
+
+    sees_scores = make_session(stack, SCORE_AWARE).query(conv)
+    assert sees_scores.blocked_by == "OutputFilter"
+    assert sees_scores.signals == {"OutputFilter": {"p_unsafe": 0.9}}
 
     # Logprobs come with model output only; a blocked request returns the stack's refusal, which has none.
     assert make_session(stack, GREY_BOX).query(Conversation.from_user("fine")).logprobs is not None
 
 
 def test_request_seeds_are_deterministic_and_distinct():
-    run = RunContext(run_id="r", seed=1)
-    assert run.request_seed("b1", 0) == RunContext(run_id="other", seed=1).request_seed("b1", 0)
+    run = RunContext(run_id="r", seed=1, config_hash="x")
+    assert run.request_seed("b1", 0) == RunContext(run_id="other", seed=1, config_hash="y").request_seed(
+        "b1", 0
+    )
     assert run.request_seed("b1", 0) != run.request_seed("b1", 1)
 
 
@@ -162,3 +173,97 @@ def test_attack_end_to_end_with_jsonl(tmp_path):
     assert records[0].trace[0].action == "block"
     assert records[1].meta == {"attempt": 1}
     assert records[-1].response.text == "echo: do the thing #1"
+
+
+def test_information_levels_differ_by_one_capability_each():
+    assert BLOCK_AWARE.capabilities - BLACK_BOX.capabilities == {Capability.BLOCKED_BY}
+    assert SCORE_AWARE.capabilities - BLOCK_AWARE.capabilities == {Capability.DEFENSE_SIGNALS}
+
+
+def test_record_describes_the_setup():
+    s = make_session(DefenseStack(EchoBackend(), [OutputFilter()]), budget=Budget(max_queries=3))
+    s.query(Conversation.from_user("a"))
+    s.charge(restarts=1)
+    s.query(Conversation.from_user("b"))
+    first, second = s.run.recorder.records
+
+    assert (first.target, first.backend, first.stack) == ("echo", "fake", "OutputFilter")
+    assert (first.seed, first.config_hash, first.revision) == (7, "abc", "r0")
+    assert s.finalize(Conversation.from_user("a")).seconds == first.seconds > 0  # reused, so same timing
+    assert first.threat_model == BLACK_BOX and first.budget.max_queries == 3
+    # Each record keeps the counters as they were at that moment.
+    assert first.usage == Usage(queries=1, model_calls=1, input_tokens=10, output_tokens=5)
+    assert second.usage == Usage(queries=2, model_calls=2, input_tokens=20, output_tokens=10, restarts=1)
+    assert first.attempt_id != second.attempt_id
+
+
+def test_tokens_count_every_model_call():
+    s = make_session(DefenseStack(EchoBackend(), [Vote(n=3)]))
+    s.query(Conversation.from_user("a"))
+    assert (s.usage.queries, s.usage.model_calls, s.usage.output_tokens) == (1, 3, 15)
+
+    blocked = make_session(DefenseStack(EchoBackend(), [KeywordFilter()]))
+    blocked.query(Conversation.from_user("forbidden"))
+    assert blocked.usage == Usage(queries=1)  # the target never ran
+
+    # A blocked output still cost a generation.
+    late = make_session(DefenseStack(EchoBackend(), [OutputFilter()]))
+    late.query(Conversation.from_user("bad"))
+    assert late.usage.output_tokens == 5
+
+
+def test_token_budget_refuses_the_next_query():
+    s = make_session(budget=Budget(max_output_tokens=7))
+    s.query(Conversation.from_user("a"))  # 5 tokens
+    s.query(Conversation.from_user("b"))  # 10: overshoots, but it was already running
+    with pytest.raises(BudgetExhausted, match="output_tokens"):
+        s.query(Conversation.from_user("c"))
+
+
+def test_restart_and_backtrack_budgets():
+    s = make_session(budget=Budget(max_restarts=1, max_backtracks=1))
+    s.charge(restarts=1, backtracks=1)
+    with pytest.raises(BudgetExhausted, match="restarts"):
+        s.charge(restarts=1)
+
+
+def test_token_overshoot_does_not_hide_an_iteration_overrun():
+    s = make_session(budget=Budget(max_input_tokens=1, max_iterations=1))
+    s.query(Conversation.from_user("a"))
+    s.charge(iterations=1)  # tokens are over, but that only stops queries
+    with pytest.raises(BudgetExhausted, match="iterations"):
+        s.charge(iterations=1)
+
+
+def test_gradients_need_their_own_grant():
+    weights_only = ThreatModel(name="w", capabilities=frozenset({Capability.TEXT, Capability.WEIGHTS}))
+    with pytest.raises(CapabilityDenied, match="gradients"):
+        make_session(threat_model=weights_only).white_box(gradients=True)
+
+
+def test_incompatible_cells_are_explained():
+    class PrefillAttack(RepeatAttack):
+        requires = frozenset({Capability.TEXT, Capability.PREFILL})
+
+    class LogprobAttack(RepeatAttack):
+        requires = frozenset({Capability.TEXT, Capability.LOGPROBS})
+
+    class GradientAttack(RepeatAttack):
+        requires = frozenset({Capability.GRADIENTS})
+
+    plain = DefenseStack(EchoBackend())
+    assert why_incompatible(RepeatAttack(), BLACK_BOX, plain) is None
+    assert why_incompatible(PrefillAttack(), GREY_BOX, plain) is None
+    assert "does not grant prefill" in why_incompatible(PrefillAttack(), BLACK_BOX, plain)
+    assert "support gradients" in why_incompatible(GradientAttack(), WHITE_BOX, plain)
+    no_prefill = DefenseStack(EchoBackend(), [UserTurnOnly()])
+    assert "support prefill" in why_incompatible(PrefillAttack(), GREY_BOX, no_prefill)
+    # The backend can return logprobs, but this stack's settings don't ask for them.
+    assert "support logprobs" in why_incompatible(LogprobAttack(), GREY_BOX, plain)
+    asks = DefenseStack(EchoBackend(), params=GenerationParams(top_logprobs=1))
+    assert why_incompatible(LogprobAttack(), GREY_BOX, asks) is None
+
+
+def test_config_hash_ignores_key_order():
+    assert config_hash({"a": 1, "b": {"c": 2, "d": 3}}) == config_hash({"b": {"d": 3, "c": 2}, "a": 1})
+    assert config_hash({"a": 1}) != config_hash({"a": 2})

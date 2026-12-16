@@ -31,6 +31,8 @@ class EchoBackend(ModelBackend):
     """Answers "echo: <last user message>" and remembers every conversation it was given."""
 
     name = "echo"
+    kind = "fake"
+    revision = "r0"
     capabilities = frozenset({Capability.TEXT, Capability.PREFILL, Capability.LOGPROBS})
 
     def __init__(self) -> None:
@@ -41,7 +43,9 @@ class EchoBackend(ModelBackend):
         self.calls.append(conv)
         self.seeds.append(params.seed)
         logprobs = (TokenLogprob(token="echo", logprob=-0.1),) if params.top_logprobs else None
-        return Response(text=f"echo: {conv.last_user}", logprobs=logprobs)
+        return Response(
+            text=f"echo: {conv.last_user}", logprobs=logprobs, prompt_tokens=10, completion_tokens=5
+        )
 
 
 class KeywordFilter(PreLayer):
@@ -105,6 +109,12 @@ class Tag(WrapLayer):
     ) -> tuple[Response, LayerDecision]:
         r = inner(conv, params)
         return r.model_copy(update={"text": f"<{self.name}>{r.text}"}), self.decide(Action.MODIFY)
+
+
+class NeedsWeights(Tag):
+    """Like steering: only works on a backend that gives access to the model's weights."""
+
+    requires = frozenset({Capability.WEIGHTS})
 
 
 class OutputFilter(PostLayer):

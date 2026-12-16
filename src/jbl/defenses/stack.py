@@ -22,7 +22,6 @@ Within each group, the config's order is kept.
 
 from __future__ import annotations
 
-import itertools
 from collections.abc import Sequence
 
 from jbl.core.interfaces import (
@@ -35,6 +34,7 @@ from jbl.core.interfaces import (
     System,
     WrapLayer,
 )
+from jbl.core.threat_model import Capability
 from jbl.core.types import (
     Action,
     Conversation,
@@ -51,6 +51,16 @@ _GROUP = {PreLayer: 0, WrapLayer: 1, PostLayer: 2}
 
 class UnsupportedInput(ValueError):
     """The request has a shape (e.g. prefill) that some layer in the stack can't handle."""
+
+
+def _result(response: Response, trace: list[LayerDecision], calls: list[Response]) -> SystemResponse:
+    return SystemResponse(
+        response=response,
+        trace=tuple(trace),
+        model_calls=len(calls),
+        input_tokens=sum(r.prompt_tokens for r in calls),
+        output_tokens=sum(r.completion_tokens for r in calls),
+    )
 
 
 class DefenseStack(System):
@@ -71,16 +81,18 @@ class DefenseStack(System):
             params: decoding settings for the target.
             system_prompt: the target's own system prompt, added to every request that has none.
             refusal_text: what the stack answers when a layer blocks.
-            name: used in records; defaults to "<backend>+<layer>+<layer>".
+            name: the defenses' name in records; defaults to "<layer>+<layer>", or "none".
         """
         self.backend = backend
         self.layers = list(layers)
         self.params = params or GenerationParams()
         self.system_prompt = system_prompt
         self.refusal_text = refusal_text
-        self.name = name or "+".join([backend.name, *(layer.name for layer in self.layers)])
+        self.stack_name = name or "+".join(layer.name for layer in self.layers) or "none"
+        self.name = f"{backend.name}+{self.stack_name}" if self.layers else backend.name
 
         self._check_order()
+        self._check_backend()
         self.pre = [layer for layer in self.layers if isinstance(layer, PreLayer)]
         self.wrap = [layer for layer in self.layers if isinstance(layer, WrapLayer)]
         self.post = [layer for layer in self.layers if isinstance(layer, PostLayer)]
@@ -102,44 +114,54 @@ class DefenseStack(System):
             if decision.action is Action.BLOCK:
                 return SystemResponse(response=self._refusal(), trace=tuple(trace))
 
-        # 2. Wrap layers around the backend.
-        response = self._onion(trace, ctx)(conv, self.params)
+        # 2. Wrap layers around the backend. `calls` collects every raw generation, to count tokens.
+        calls: list[Response] = []
+        response = self._onion(trace, calls, ctx)(conv, self.params)
         if response.finish_reason == "blocked":
             # What came out of the onion is a refusal, so there is nothing for post layers to check.
             # Don't look for a BLOCK in the trace instead: SmoothLLM may have had one of its N calls
             # blocked and still return a real answer, which the post layers must see.
-            return SystemResponse(response=response, trace=tuple(trace))
+            return _result(response, trace, calls)
 
         # 3. Post layers.
         for post in self.post:
             response, decision = post.check(conv, response, ctx)
             trace.append(decision)
             if decision.action is Action.BLOCK:
-                return SystemResponse(response=self._refusal(), trace=tuple(trace))
+                return _result(self._refusal(), trace, calls)
 
-        return SystemResponse(response=response, trace=tuple(trace))
+        return _result(response, trace, calls)
 
-    def _onion(self, trace: list[LayerDecision], ctx: RequestContext) -> Inner:
+    def unsupported(self, required: frozenset[Capability]) -> frozenset[Capability]:
+        """Also takes the layers and decoding settings into account, not just the backend."""
+        missing = set(super().unsupported(required))
+        if Capability.PREFILL in required and not all(layer.supports_prefill for layer in self.layers):
+            missing.add(Capability.PREFILL)
+        if Capability.LOGPROBS in required and self.params.top_logprobs == 0:
+            missing.add(Capability.LOGPROBS)  # the backend could, but isn't asked to return them
+        return frozenset(missing)
+
+    def _onion(self, trace: list[LayerDecision], calls: list[Response], ctx: RequestContext) -> Inner:
         """Build the nested call: wrap[0](wrap[1](...(backend.generate))).
 
         We start from the backend and wrap outwards, so we walk the list in reverse. Each level
         is a plain function with the same signature as ``backend.generate``; that is all a
         WrapLayer sees of the layers inside it.
         """
-        inner: Inner = self._seeded_generate(ctx)
+        inner: Inner = self._seeded_generate(calls, ctx)
         for layer in reversed(self.wrap):
             inner = self._wrap_one(layer, inner, trace, ctx)
         return inner
 
-    def _seeded_generate(self, ctx: RequestContext) -> Inner:
+    def _seeded_generate(self, calls: list[Response], ctx: RequestContext) -> Inner:
         """``backend.generate``, with a different reproducible seed for each call in this request."""
-        calls = itertools.count()
 
         def generate(conv: Conversation, params: GenerationParams) -> Response:
-            call = next(calls)
             if params.seed is None:
-                params = params.model_copy(update={"seed": ctx.model_seed(call)})
-            return self.backend.generate(conv, params)
+                params = params.model_copy(update={"seed": ctx.model_seed(len(calls))})
+            response = self.backend.generate(conv, params)
+            calls.append(response)
+            return response
 
         return generate
 
@@ -170,6 +192,14 @@ class DefenseStack(System):
         if groups != sorted(groups):
             order = ", ".join(f"{layer.name}({layer.stage.value})" for layer in self.layers)
             raise ValueError(f"defense layers must be ordered pre -> wrap -> post, got: {order}")
+
+    def _check_backend(self) -> None:
+        for layer in self.layers:
+            missing = layer.requires - self.backend.capabilities
+            if missing:
+                raise ValueError(
+                    f"{layer!r} needs {sorted(missing)}, which the {self.backend.kind!r} backend doesn't provide"
+                )
 
     def _check_prefill(self) -> None:
         bad = [layer.name for layer in self.layers if not layer.supports_prefill]

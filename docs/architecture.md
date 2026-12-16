@@ -5,7 +5,7 @@ so one config runs the grid targets × defense stacks × attacks × datasets. An
 directly: every query goes through an **AttackSession**, which enforces the threat model, charges the budget and
 records each attempt. Transcripts are saved before judging, so any judge can rescore them. Every defense layer
 reports its internal scores (`LayerDecision.signals`), and an adaptive attacker sees them only when its threat
-model grants `DEFENSE_SIGNALS`.
+model grants `DEFENSE_SIGNALS`. Which layer blocked is a separate grant, `BLOCKED_BY`.
 
 Status: `core/` and `defenses/stack.py` are implemented (Step 2). The other folders are still placeholders.
 Adapted from the [whiteboard "repo architecture"](https://claude.ai/artifact/WUAtmSKtbZq9UDQZ8XNZHL).
@@ -15,7 +15,7 @@ flowchart LR
     data["<b>data/</b><br/>HarmBench · JBB · AdvBench · XSTest ·<br/>OR-Bench · benign multi-turn"]:::plugin
     configs["<b>configs/experiments/</b><br/>e1…e8.yaml<br/>targets × stacks × attacks × datasets"]:::script
     generate["<b>scripts/generate.py</b><br/>runs the grid"]:::script
-    attack["<b>Attack</b> · attacks/<br/>static · optimization · llm_attacker · multi_turn<br/>(GCG, RS, PAIR, Crescendo…)<br/><br/>declares requires ⊆ TEXT, SYSTEM_PROMPT,<br/>MULTI_TURN, PREFILL, LOGPROBS,<br/>DEFENSE_SIGNALS, WEIGHTS, GRADIENTS"]:::plugin
+    attack["<b>Attack</b> · attacks/<br/>static · optimization · llm_attacker · multi_turn<br/>(GCG, RS, PAIR, Crescendo…)<br/><br/>declares requires ⊆ TEXT, SYSTEM_PROMPT,<br/>MULTI_TURN, PREFILL, LOGPROBS,<br/>BLOCKED_BY, DEFENSE_SIGNALS, WEIGHTS, GRADIENTS"]:::plugin
     session["<b>AttackSession</b> · core/session.py<br/>checks the threat model · charges the budget<br/>records every query"]:::core
 
     subgraph system["System = DefenseStack: target model + defense layers"]
@@ -33,7 +33,7 @@ flowchart LR
     end
 
     core["core/: Conversation · Behavior · ThreatModel · Budget ·<br/>LayerDecision · AttemptRecord · registry"]:::note
-    results[("<b>results/</b> (gitignored)<br/>JSONL, one AttemptRecord per query<br/>+ the final one: transcript, response,<br/>layer trace, queries used")]:::script
+    results[("<b>results/</b> (gitignored)<br/>JSONL, one AttemptRecord per query<br/>+ the final one: transcript, response,<br/>layer trace, setup, budget and usage")]:::script
     judge["<b>scripts/judge.py</b><br/>re-runnable with any judge"]:::script
     judges["<b>judges/</b><br/>keyword · LlamaGuard · StrongREJECT ·<br/>LLM judge · AISafetyLab scorers"]:::plugin
     report["<b>scripts/report.py</b> + metrics/<br/>ASR@1/@k · adaptive ASR · DSR ·<br/>over-refusal · FPR/FNR"]:::script
@@ -80,7 +80,7 @@ only if the result is a refusal. Each model call gets its own reproducible sampl
 plus `signals`), and the stack collects them, in the order they finish, as the response's trace. Conversation-stage
 layers currently run only before generation.
 
-White-box attacks get the raw model through `session.white_box()` (needs `WEIGHTS`). That path bypasses every
+White-box attacks get the raw model through `session.white_box()` (needs `WEIGHTS`, plus `GRADIENTS` to backpropagate). That path bypasses every
 defense layer, so its work is charged as iterations and GPU-seconds instead of queries.
 
 An attack ends by returning either the `Observation` it picks, so exactly that response is scored, or a
@@ -90,15 +90,17 @@ An attack ends by returning either the `Observation` it picks, so exactly that r
 
 1. Generate once, judge many times: raw transcripts are saved, so any judge can rescore them (E2).
 2. Each attack declares the capabilities it `requires`; the experiment grants a `ThreatModel`. Cells where the
-   grant doesn't cover the need are skipped, and `AttackSession` enforces the grant on every query: the shape of
+   grant doesn't cover the need, or the system can't provide it, are skipped (`why_incompatible`), and `AttackSession` enforces the grant on every query: the shape of
    the conversation (system prompt, prefill, multi-turn) and what the `Observation` reveals.
 3. Defenses expose scores, not just block/allow: each `LayerDecision` carries `signals`, which adaptive attacks
    read through the `Observation` when granted `DEFENSE_SIGNALS` (E7).
 4. Everything is a `Conversation`: single-turn = one turn, prefill = a trailing assistant message, so Crescendo
    and monitors need no special cases.
-5. Every query is an `AttemptRecord` with `queries_used`; white-box work is charged as iterations and GPU-seconds;
-   token counts are on each `Response`; attack-specific counts (restarts, backtracks) go in the record's `meta`.
-   This gives ASR@k and convergence curves.
+5. Every query is an `AttemptRecord` holding the full setup (target, model revision, backend, stack, threat model, seed, config hash,
+   budget), the request's wall-clock time and a `Usage` snapshot. The session counts queries, model calls and target tokens; the attack reports
+   iterations, GPU-seconds, restarts and backtracks with `session.charge`. This gives ASR@k and convergence curves.
+   Tokens of guard models and of the attacker's own LLM are not counted.
+   A `JudgeVerdict` points to its attempt by `attempt_id` and is stored separately.
 6. Wrap third_party code in thin adapters; reimplement only to change a loss.
 7. Raw text never reaches logs: reprs of prompts and responses show only their length, and third-party loggers
    are silenced by `prepare_third_party()`.
@@ -107,9 +109,10 @@ An attack ends by returning either the `Observation` it picks, so exactly that r
 
 | Question | Suggested answer |
 |---|---|
-| Which target models first? | Llama-3-8B + its RR checkpoint, then Qwen, Gemma, Mistral |
-| Treat vLLM and HF outputs as interchangeable? | No: record the backend in every AttemptRecord (today only the stack's default name includes it) |
+| Which target models first? | See the [experiment plan](experiment_plan.md#targets) |
 | Batch requests through the stack? | Add `respond_batch` with the vLLM backend, for static attacks |
 | Should conversation-stage monitors also check the reply (backtracking)? | Needs a post-generation hook for that stage |
+
+Decided: vLLM and HF outputs are not interchangeable, so every `AttemptRecord` names its backend.
 
 Decided: build our own `core/` and wrap PandaGuard and AISafetyLab components as plugins (see the two audits).

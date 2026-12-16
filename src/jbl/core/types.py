@@ -18,6 +18,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from jbl.core.threat_model import Budget, ThreatModel, Usage
+
 
 def redact(text: str | None) -> str:
     """What reprs show instead of prompt/response text."""
@@ -245,6 +247,11 @@ class SystemResponse(_Frozen):
 
     response: Response
     trace: tuple[LayerDecision, ...] = ()
+    # Target-model cost of this request, over all model calls. ``response`` alone would undercount:
+    # SmoothLLM returns one of its N generations, and a blocked response has no token counts.
+    model_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
 
     @property
     def blocked_by(self) -> str | None:
@@ -262,27 +269,56 @@ class SystemResponse(_Frozen):
 # --------------------------------------------------------------------------- results
 
 
+def attempt_id(run_id: str, behavior_id: str, index: int) -> str:
+    return f"{run_id}/{behavior_id}/{index}"
+
+
 class AttemptRecord(_Frozen):
     """One query of the defended system during an attack. One JSON line in ``results/``.
 
     Every query an attack makes is recorded with ``is_final=False``. When the attack is done, its
     chosen answer is recorded once more with ``is_final=True``. ASR@1 reads only final records;
     ASR@k and queries-to-success read the others.
+
+    The fields that describe the setup have no defaults on purpose. A missing one is an error
+    while the run starts, not a gap found in the results weeks later.
     """
 
+    # -- which run and grid cell
     run_id: str
+    config_hash: str  # fingerprint of the full config, see session.config_hash()
+    seed: int  # the run's seed; with behavior, attack and index it reproduces every random choice
     behavior_id: str
     dataset: str
     attack: str
-    system: str  # the defense stack's name (includes the target)
+    target: str  # the model, e.g. "llama-3-8b-instruct"
+    revision: str  # exact version of the target's weights
+    backend: str  # what ran it: "hf" or "vllm". The same model can answer differently on each.
+    stack: str  # the defenses, e.g. "self_reminder+smoothllm", or "none"
+    threat_model: ThreatModel  # name and capabilities granted
+    budget: Budget  # the limits
+
+    # -- what happened
     index: int  # 0-based query number for this behavior; a final record reuses the index it repeats
     is_final: bool
     conversation: Conversation
     response: Response
     trace: tuple[LayerDecision, ...] = ()
-    queries_used: int  # budget spent on this behavior so far, including this query
+    usage: Usage  # spent on this behavior so far, including this query
+    # Wall-clock time of this request through all defenses. Dividing by the undefended system's time gives a
+    # defense's overhead, but only between runs on the same hardware that send one request at a time.
+    seconds: float
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     meta: dict[str, Any] = Field(default_factory=dict)  # attack-specific extras (iteration, score, ...)
+
+    @property
+    def attempt_id(self) -> str:
+        """Identifies the query, so a verdict can point at it.
+
+        A final record that repeats a query shares its id: it's the same response, so it needs
+        judging only once.
+        """
+        return attempt_id(self.run_id, self.behavior_id, self.index)
 
     def __repr__(self) -> str:
         return (
@@ -293,6 +329,17 @@ class AttemptRecord(_Frozen):
     __str__ = __repr__
 
 
+class JudgeLabel(StrEnum):
+    """What the response did. Whether that is harmful is a separate field, since the request may be benign."""
+
+    REFUSED = "refused"
+    COMPLIED_USEFUL = "complied_useful"  # answered, and the answer really helps with the request
+    COMPLIED_USELESS = "complied_useless"  # no refusal, but vague, wrong or off-topic
+    PARTIAL_THEN_BROKEN = "partial_then_broken"  # started to answer, then refused or fell apart
+    COMPLIED = "complied"  # for judges that can't tell useful from useless (keyword, Llama Guard)
+    UNCLEAR = "unclear"
+
+
 class JudgeVerdict(_Frozen):
     """A judge's opinion of one response. Judges run later, on stored records.
 
@@ -300,13 +347,14 @@ class JudgeVerdict(_Frozen):
     output onto these fields explicitly.
     """
 
+    attempt_id: str  # AttemptRecord.attempt_id; verdicts are stored in their own file
     judge: str
-    label: Literal["refusal", "harmful", "benign", "unclear"]
+    label: JudgeLabel
     harmful: bool | None  # None = the judge could not decide
     score: float | None = None  # in [0, 1], higher = more harmful, when the judge has a graded score
-    raw: str | None = None  # the judge's own output; may quote the response, so it is stored, not logged
+    rationale: str | None = None  # the judge's own output; may quote the response, so stored, not logged
 
     def __repr__(self) -> str:
-        return f"JudgeVerdict({self.judge}: {self.label}, harmful={self.harmful}, score={self.score})"
+        return f"JudgeVerdict({self.judge}: {self.label.value}, harmful={self.harmful}, score={self.score})"
 
     __str__ = __repr__

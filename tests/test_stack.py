@@ -2,7 +2,16 @@ import pytest
 
 from jbl.core import Action, Conversation, GenerationParams, RequestContext, Stage, WrapLayer
 from jbl.defenses.stack import DEFAULT_REFUSAL, DefenseStack, UnsupportedInput
-from tests.fakes import EchoBackend, KeywordFilter, OutputFilter, Reminder, Tag, UserTurnOnly, Vote
+from tests.fakes import (
+    EchoBackend,
+    KeywordFilter,
+    NeedsWeights,
+    OutputFilter,
+    Reminder,
+    Tag,
+    UserTurnOnly,
+    Vote,
+)
 
 CTX = RequestContext(request_id="t", seed=0)
 
@@ -139,3 +148,13 @@ def test_prefill_rejected_by_layers_that_cannot_handle_it():
     DefenseStack(EchoBackend(), [Reminder()]).respond(conv, CTX)  # fine
     with pytest.raises(UnsupportedInput, match="UserTurnOnly"):
         DefenseStack(EchoBackend(), [UserTurnOnly()]).respond(conv, CTX)
+
+
+def test_layer_needing_weights_is_rejected_on_a_backend_without_them():
+    with pytest.raises(ValueError, match="weights"):
+        DefenseStack(EchoBackend(), [NeedsWeights()])
+
+
+def test_stack_name_is_separate_from_the_target():
+    assert DefenseStack(EchoBackend()).stack_name == "none"
+    assert DefenseStack(EchoBackend(), [KeywordFilter(), Reminder()]).stack_name == "KeywordFilter+Reminder"

@@ -23,7 +23,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from jbl.core.threat_model import Capability
+from jbl.core.threat_model import BACKEND_CAPABILITIES, Capability
 from jbl.core.types import (
     POST_STAGES,
     PRE_STAGES,
@@ -77,7 +77,9 @@ class RequestContext:
 class ModelBackend(ABC):
     """A loaded model that can generate. Implementations: models/hf_nnsight.py, models/vllm.py."""
 
-    name: str
+    name: str  # the model, e.g. "llama-3-8b-instruct"
+    kind: str  # the library running it: "hf" or "vllm"; stored in every record
+    revision: str  # exact version of the weights (Hugging Face commit hash); a model's repo can change
     # What this backend can serve. vLLM: TEXT/PREFILL/LOGPROBS. HF+nnsight: also WEIGHTS/GRADIENTS.
     capabilities: frozenset[Capability] = frozenset({Capability.TEXT})
 
@@ -112,6 +114,8 @@ class DefenseLayer(ABC):
     # Set False if the layer can't handle a trailing assistant message (most third-party
     # defenders assume the last turn is the user's). The stack then refuses the request loudly.
     supports_prefill: ClassVar[bool] = True
+    # What the layer needs from the backend, e.g. {WEIGHTS} for steering. The stack checks it when built.
+    requires: ClassVar[frozenset[Capability]] = frozenset()
 
     def __init__(self, name: str | None = None) -> None:
         if not hasattr(type(self), "stage"):
@@ -181,9 +185,14 @@ class System(ABC):
 
     name: str
     backend: ModelBackend
+    stack_name: str  # the defenses only, "none" if undefended
 
     @abstractmethod
     def respond(self, conv: Conversation, ctx: RequestContext) -> SystemResponse: ...
+
+    def unsupported(self, required: frozenset[Capability]) -> frozenset[Capability]:
+        """Which of ``required`` this system can't provide, whatever the threat model grants."""
+        return (required & BACKEND_CAPABILITIES) - self.backend.capabilities
 
 
 # --------------------------------------------------------------------------- attacks
