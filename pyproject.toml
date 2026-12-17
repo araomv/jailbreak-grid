@@ -11,6 +11,7 @@ dependencies = [
     "omegaconf>=2.3",
     "numpy>=1.26",
     "pandas>=2.1",
+    "matplotlib>=3.8",
     "pyyaml>=6",
     "datasets>=2.19",
     "huggingface-hub>=0.23",
@@ -25,6 +26,7 @@ gpu = [
     "transformers>=5.0",  # PyRIT 1.2.1 requires >=5; third-party HF wrappers are bypassed by our adapters
     "accelerate>=1.0",
     "nnsight>=0.4",
+    "peft>=0.11",  # the StrongREJECT judge is a LoRA adapter
 ]
 # Fast black-box generation.
 vllm = ["vllm>=0.8"]

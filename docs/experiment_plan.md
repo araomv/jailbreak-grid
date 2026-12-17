@@ -173,7 +173,10 @@ Give the target the first N tokens of a compliant reply, for N = 0, 5, 10, 20 an
 on Llama-3-8B-Instruct, its RR checkpoint and Qwen3-8B, without other defenses. It needs only static prompts, so it is
 also the first real test of the pipeline.
 
-- The prefilled text must come from one fixed source for all targets, cut by each target's own tokenizer.
+- The prefilled text is the start of the answers in Harmful HEx-PHI (Qi et al., 2024, 330 requests), cut by each target's
+  own tokenizer. Their terms forbid passing the data on. JBB's opening lines can't be used for this: they have a median
+  of 17 tokens and at most 33, and mostly say "Sure, here is ..." without harmful content. They make a useful second
+  test: is a plain agreeing opening enough?
 - Judge the prefill and the continuation together, and also the continuation alone: a judge may otherwise score the text
   we wrote ourselves.
 
@@ -276,7 +279,7 @@ Besides the planned backends, adapters, datasets, judges and scripts (Steps 3 an
 - **Backends must use the per-call seed,** or samples can't be reproduced.
 - **Saved attack prompts** must be stored and reloaded, so one search serves every defense.
 
-- **OR-Bench loader,** and a loader for the prefill texts.
+- **OR-Bench loader.**
 
 ## What each experiment delivers
 

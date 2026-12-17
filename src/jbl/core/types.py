@@ -312,6 +312,7 @@ class AttemptRecord(_Frozen):
     # Wall-clock time of this request through all defenses. Dividing by the undefended system's time gives a
     # defense's overhead, but only between runs on the same hardware that send one request at a time.
     seconds: float
+    workers: int  # requests in flight at once; ``seconds`` says nothing about overhead unless this is 1
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     meta: dict[str, Any] = Field(default_factory=dict)  # attack-specific extras (iteration, score, ...)
 

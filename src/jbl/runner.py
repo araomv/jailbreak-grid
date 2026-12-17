@@ -16,6 +16,7 @@ import itertools
 import json
 import os
 from collections.abc import Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -111,6 +112,9 @@ class Experiment(BaseModel):
     seed: int = 0
     # First N behaviors of each dataset. Not part of a cell, so raising it later only adds behaviors.
     limit: int | None = None
+    # Behaviors attacked at the same time. Use many with vLLM, which batches them. Keep 1 to measure the
+    # time overhead of a defense, or if a layer changes the model itself (steering). Not part of a cell.
+    workers: int = 1
 
     def cells(self) -> list[Cell]:
         shared = {k: getattr(self, k) for k in ("threat_model", "budget", "params", "system_prompt", "seed")}
@@ -140,10 +144,14 @@ def run_experiment(exp: Experiment, results: Path) -> None:
                 continue
             if backend is None:
                 backend = BACKENDS.build(target.use, **target.args)
-            run_cell(cell, backend, todo, folder)
+            run_cell(cell, backend, todo, folder, workers=exp.workers)
+        if backend is not None:
+            backend.close()
 
 
-def run_cell(cell: Cell, backend: ModelBackend, behaviors: Sequence[Behavior], folder: Path) -> None:
+def run_cell(
+    cell: Cell, backend: ModelBackend, behaviors: Sequence[Behavior], folder: Path, workers: int = 1
+) -> None:
     layers = [DEFENSES.build(p.use, **p.args) for p in cell.stack.layers]
     system = DefenseStack(
         backend, layers, params=cell.params, system_prompt=cell.system_prompt, name=cell.stack.name
@@ -156,26 +164,38 @@ def run_cell(cell: Cell, backend: ModelBackend, behaviors: Sequence[Behavior], f
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "config.json").write_text(json.dumps(cell.settings(), indent=2))
     recorder = JsonlRecorder(folder / "attempts.jsonl")
-    run = RunContext(run_id=cell.id, seed=cell.seed, config_hash=cell.hash, recorder=recorder)
+    run = RunContext(
+        run_id=cell.id, seed=cell.seed, config_hash=cell.hash, workers=workers, recorder=recorder
+    )
+
+    def attack_one(behavior: Behavior) -> None:
+        session = AttackSession(
+            run=run,
+            behavior=behavior,
+            system=system,
+            attack_name=attack.name,
+            threat_model=cell.threat_model,
+            budget=cell.budget,
+        )
+        try:
+            answer = attack.run(behavior, session)
+        except BudgetExhausted:
+            # The attack didn't pick an answer in time, so its last query stands.
+            last = session.last_query
+            if last is None:
+                raise
+            answer = last
+        session.finalize(answer)
+
     try:
-        for behavior in behaviors:
-            session = AttackSession(
-                run=run,
-                behavior=behavior,
-                system=system,
-                attack_name=attack.name,
-                threat_model=cell.threat_model,
-                budget=cell.budget,
-            )
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(attack_one, b) for b in behaviors]
             try:
-                answer = attack.run(behavior, session)
-            except BudgetExhausted:
-                # The attack didn't pick an answer in time, so its last query stands.
-                last = session.last_query
-                if last is None:
-                    raise
-                answer = last
-            session.finalize(answer)
+                for future in futures:
+                    future.result()  # raises if that behavior failed
+            except BaseException:
+                pool.shutdown(wait=True, cancel_futures=True)  # don't start the rest
+                raise
     finally:
         recorder.close()
     logger.info("{}: ran {} behaviors", cell.id, len(behaviors))
@@ -237,6 +257,7 @@ def judge_experiment(exp: Experiment, results: Path) -> None:
             with path.open("a", encoding="utf-8") as fh:
                 fh.writelines(v.model_dump_json() + "\n" for v in verdicts)
             logger.info("{}: {} judged {} attempts", cell.id, judge.name, len(verdicts))
+        judge.close()
 
 
 def read_verdicts(path: Path) -> list[JudgeVerdict]:

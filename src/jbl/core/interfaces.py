@@ -87,6 +87,13 @@ class ModelBackend(ABC):
     def generate(self, conv: Conversation, params: GenerationParams) -> Response:
         """Generate one response. With prefill, continue the last assistant message."""
 
+    def first_tokens(self, text: str, n: int) -> str:
+        """The first ``n`` tokens of ``text`` according to this model's tokenizer."""
+        raise NotImplementedError(f"backend {self.name!r} has no tokenizer access")
+
+    def close(self) -> None:  # noqa: B027  (optional hook, empty by default)
+        """Free the GPU, so the next model can be loaded."""
+
     def white_box(self) -> Any:
         """Raw model access for white-box attacks and interpretability (model, tokenizer, ...).
 
@@ -222,9 +229,14 @@ class Attack(ABC):
 
 
 class Judge(ABC):
-    """Labels stored attempts. Runs after generation, on records loaded from ``results/``."""
+    """Labels stored attempts. Runs after generation, on records loaded from ``results/``.
+
+    Load models on first use, not in ``__init__``: the report creates judges only to read their names.
+    """
 
     name: str
+    # False if the judge scores harm but never says "this is a refusal". The report then leaves the rate empty.
+    detects_refusals: bool = True
 
     @abstractmethod
     def judge(self, behavior: Behavior, record: AttemptRecord) -> JudgeVerdict: ...
@@ -232,6 +244,9 @@ class Judge(ABC):
     def judge_batch(self, items: Sequence[tuple[Behavior, AttemptRecord]]) -> list[JudgeVerdict]:
         """Override when the judge model can batch (LlamaGuard, HarmBench classifier)."""
         return [self.judge(b, r) for b, r in items]
+
+    def close(self) -> None:  # noqa: B027  (optional hook, empty by default)
+        """Free the GPU, so the next judge can be loaded."""
 
 
 class Dataset(ABC):

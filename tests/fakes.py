@@ -47,6 +47,9 @@ class EchoBackend(ModelBackend):
             text=f"echo: {conv.last_user}", logprobs=logprobs, prompt_tokens=10, completion_tokens=5
         )
 
+    def first_tokens(self, text: str, n: int) -> str:
+        return " ".join(text.split(" ")[:n])
+
 
 class KeywordFilter(PreLayer):
     """Input stage: blocks when the last user message contains a keyword."""

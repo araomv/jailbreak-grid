@@ -21,6 +21,7 @@ SETUP = {
     "revision": "r0",
     "backend": "fake",
     "seconds": 0.5,
+    "workers": 1,
     "model_calls": 1,
     "input_tokens": 10,
     "output_tokens": 5,
