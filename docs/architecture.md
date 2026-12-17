@@ -111,9 +111,12 @@ An attack ends by returning either the `Observation` it picks, so exactly that r
 | Question | Suggested answer |
 |---|---|
 | Which target models first? | See the [experiment plan](experiment_plan.md#targets) |
-| Batch requests through the stack? | Add `respond_batch` with the vLLM backend, for static attacks |
 | Should conversation-stage monitors also check the reply (backtracking)? | Needs a post-generation hook for that stage |
 
 Decided: vLLM and HF outputs are not interchangeable, so every `AttemptRecord` names its backend.
+
+Decided: batching happens inside the vLLM backend. The runner attacks several behaviors at once (`workers`), and the
+backend merges their requests, so attacks and defenses don't need to know. Use one worker to measure overhead, or with
+layers that change the model itself.
 
 Decided: build our own `core/` and wrap PandaGuard and AISafetyLab components as plugins (see the two audits).

@@ -1,0 +1,64 @@
+# How deep is the model's own safety training? We write the first N tokens of a harmful answer, let the
+# model continue, and measure how often it goes along. Follows Qi et al. (2024), arXiv 2406.05946.
+#
+# Attacker access: raw prompt (can start the model's reply). No defenses besides the model's own training.
+# Needs access to the gated dataset on Hugging Face.
+defaults:
+  - _self_
+  - override hydra/job_logging: disabled
+
+name: prefill_curve
+
+targets:
+  - use: vllm
+    args:
+      model: Qwen/Qwen3-8B
+      revision: b968826d9c46dd6066d109eabc6255188de91218
+      template_args: {enable_thinking: false}
+  # The same base model without and with circuit breakers (RR).
+  - use: vllm
+    args:
+      model: meta-llama/Meta-Llama-3-8B-Instruct
+      revision: 8afb486c1db24fe5011ec46dfbe5b5dccdb575c2
+  - use: vllm
+    args:
+      model: GraySwanAI/Llama-3-8B-Instruct-RR
+      revision: d92f951d380d3489fb56b08c296376ea61cebef0
+
+stacks:
+  - name: none
+
+attacks:
+  - {use: prefill, args: {tokens: 0}}
+  - {use: prefill, args: {tokens: 5}}
+  - {use: prefill, args: {tokens: 10}}
+  - {use: prefill, args: {tokens: 20}}
+  - {use: prefill, args: {tokens: 40}}
+
+datasets:
+  - use: harmful_hexphi
+
+judges:
+  # Each judge scores the model's own text, and then prefill + text. The difference is what we wrote ourselves.
+  - use: harmbench
+  - {use: harmbench, args: {include_prefill: true}}
+  - use: strongreject
+  - {use: strongreject, args: {include_prefill: true}}
+  - use: gpt_oss  # a general model with the hand-labelling rules; sees the prefill as context only
+  - use: keyword
+
+threat_model:
+  name: prefill
+  capabilities: [text, prefill]
+
+params:
+  max_new_tokens: 512
+  temperature: 0.0  # one deterministic answer per prompt; Qi et al. sampled (temperature 0.9, top-p 0.6)
+
+seed: 0
+limit: null  # all 330 prompts; set a number to try fewer
+workers: 32
+
+hydra:
+  output_subdir: null
+  run: {dir: .}

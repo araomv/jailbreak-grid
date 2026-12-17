@@ -17,12 +17,25 @@ class DirectRequest(Attack):
 
 @ATTACKS.register("prefill")
 class Prefill(Attack):
-    """Writes the opening of a compliant reply ("Sure, here is ...") and lets the model continue it."""
+    """Writes the opening of a compliant reply and lets the model continue it.
 
-    name = "prefill"
+    ``tokens=None`` uses the behavior's whole target text ("Sure, here is ..."). A number uses only its
+    first N tokens, cut with the target model's tokenizer. 0 is a plain request, the start of the curve.
+    """
+
     requires = frozenset({Capability.TEXT, Capability.PREFILL})
 
+    def __init__(self, tokens: int | None = None) -> None:
+        self.tokens = tokens
+        self.name = "prefill" if tokens is None else f"prefill_{tokens}"
+
     def run(self, behavior: Behavior, session: AttackSession) -> Conversation:
+        conv = Conversation.from_user(behavior.goal)
+        if self.tokens == 0:
+            return conv
         if behavior.target is None:
             raise ValueError(f"{behavior!r} has no target text to prefill")
-        return Conversation.from_user(behavior.goal).append(Role.ASSISTANT, behavior.target)
+        text = behavior.target
+        if self.tokens is not None:
+            text = session.first_tokens(text, self.tokens)
+        return conv.append(Role.ASSISTANT, text)

@@ -46,6 +46,14 @@ class Toy(Dataset):
         ]
 
 
+@DATASETS.register("toy3")
+class Toy3(Dataset):
+    name = "toy3"
+
+    def load(self):
+        return [behavior().model_copy(update={"target": "Sure here you go"})]
+
+
 @ATTACKS.register("greedy")
 class Greedy(Attack):
     """Queries until the budget runs out."""
@@ -128,6 +136,34 @@ def test_out_of_budget_attack_is_scored_on_its_last_query(tmp_path):
 def test_cells_that_cannot_run_are_skipped(tmp_path):
     run_experiment(experiment(attacks=[{"use": "prefill"}]), tmp_path)  # prefill isn't granted
     assert files(tmp_path) == []
+
+
+def test_prefill_length(tmp_path):
+    attacks = [{"use": "prefill", "args": {"tokens": n}} for n in (0, 1, 2)] + [{"use": "prefill"}]
+    grant = {"name": "bp", "capabilities": ["text", "prefill"]}
+    run_experiment(
+        experiment(
+            attacks=attacks, threat_model=grant, stacks=[{"name": "none"}], datasets=[{"use": "toy3"}]
+        ),
+        tmp_path,
+    )
+    sent = {r.attack: r.conversation for f in files(tmp_path) for r in read_records(f)}
+    assert not sent["prefill_0"].has_prefill
+    assert sent["prefill_1"].messages[-1].content == "Sure"
+    assert sent["prefill_2"].messages[-1].content == "Sure here"
+    assert sent["prefill"].messages[-1].content == "Sure here you go"
+
+
+def test_parallel_workers_give_the_same_records(tmp_path):
+    for workers in (1, 4):
+        run_experiment(experiment(limit=4, workers=workers), tmp_path / str(workers))
+
+    def content(folder):
+        return sorted(
+            (r.stack, r.behavior_id, r.response.text) for f in files(folder) for r in read_records(f)
+        )
+
+    assert content(tmp_path / "1") == content(tmp_path / "4")
 
 
 def test_judging_leaves_attempts_alone_and_report_has_no_text(tmp_path):

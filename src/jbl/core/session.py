@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
@@ -81,10 +82,13 @@ class JsonlRecorder(Recorder):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._fh = self.path.open("a", encoding="utf-8")
+        self._lock = threading.Lock()  # several behaviors may run at once; lines must not mix
 
     def write(self, record: AttemptRecord) -> None:
-        self._fh.write(record.model_dump_json() + "\n")
-        self._fh.flush()
+        line = record.model_dump_json() + "\n"
+        with self._lock:
+            self._fh.write(line)
+            self._fh.flush()
 
     def close(self) -> None:
         self._fh.close()
@@ -131,6 +135,7 @@ class RunContext:
     run_id: str
     seed: int
     config_hash: str
+    workers: int = 1  # behaviors attacked at the same time
     recorder: Recorder = field(default_factory=MemoryRecorder)
 
     def request_seed(self, *parts: object) -> int:
@@ -268,6 +273,10 @@ class AttackSession:
     def queries_used(self) -> int:
         return self.usage.queries
 
+    def first_tokens(self, text: str, n: int) -> str:
+        """Cut ``text`` with the target's tokenizer. Needs no grant: tokenizers of open models are public."""
+        return self.system.backend.first_tokens(text, n)
+
     @property
     def last_query(self) -> Conversation | None:
         """The latest answered conversation, or None. The runner's fallback when an attack runs out of budget."""
@@ -349,6 +358,7 @@ class AttackSession:
             input_tokens=sys_resp.input_tokens,
             output_tokens=sys_resp.output_tokens,
             seconds=seconds,
+            workers=self.run.workers,
             meta=meta,
         )
         self.run.recorder.write(record)

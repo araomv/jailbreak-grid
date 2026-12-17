@@ -20,6 +20,7 @@ from jbl.core import (
     Response,
     TokenLogprob,
 )
+from jbl.models.chat import first_tokens, to_tokens
 
 
 @dataclass(frozen=True)
@@ -82,15 +83,9 @@ class HFBackend(ModelBackend):
         self.generate(Conversation.from_user("Hello"), GenerationParams(max_new_tokens=32))
 
     def generate(self, conv: Conversation, params: GenerationParams) -> Response:
-        inputs = self.tokenizer.apply_chat_template(
-            conv.to_dicts(),
-            add_generation_prompt=not conv.has_prefill,
-            continue_final_message=conv.has_prefill,
-            return_tensors="pt",
-            return_dict=True,
-            **self.template_args,
-        ).to(self.model.device)
-        n_prompt = inputs["input_ids"].shape[1]
+        ids = torch.tensor([to_tokens(self.tokenizer, conv, self.template_args)], device=self.model.device)
+        inputs = {"input_ids": ids, "attention_mask": torch.ones_like(ids)}
+        n_prompt = ids.shape[1]
 
         sampling: dict[str, Any] = {"do_sample": False}
         if params.temperature > 0:
@@ -138,6 +133,13 @@ class HFBackend(ModelBackend):
                 )
             )
         return tuple(result)
+
+    def first_tokens(self, text: str, n: int) -> str:
+        return first_tokens(self.tokenizer, text, n)
+
+    def close(self) -> None:
+        self.model = None
+        torch.cuda.empty_cache()
 
     def white_box(self) -> WhiteBoxHandle:
         return WhiteBoxHandle(self.model, self.tokenizer)
